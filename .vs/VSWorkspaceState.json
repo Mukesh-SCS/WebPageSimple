@@ -1,0 +1,12 @@
+{
+  "ExpandedNodes": [
+    "",
+    "\\App_Start",
+    "\\Controllers",
+    "\\Data",
+    "\\Models",
+    "\\Views"
+  ],
+  "SelectedNode": "\\.gitlab-ci.yml",
+  "PreviewInSolutionExplorer": false
+}
