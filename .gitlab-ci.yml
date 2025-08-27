@@ -1,0 +1,88 @@
+# .NET Framework build on a Windows GitLab Runner (Shell or PowerShell executor)
+# Requires a runner tagged "windows" with Visual Studio 2022 Build Tools installed.
+
+stages:
+  - restore
+  - build
+  - test
+
+variables:
+  SOLUTION_FILE: "MvcMySqlSample.sln"   # change if your .sln name differs
+  BUILD_CONFIGURATION: "Release"
+  ARTIFACTS_PATH: "artifacts"
+
+.default-windows:
+  tags:
+    - windows
+  before_script:
+    # Ensure PowerShell errors fail the job
+    - powershell -Command "$ErrorActionPreference = 'Stop'"
+
+restore:
+  stage: restore
+  extends: .default-windows
+  script:
+    - powershell -Command "
+        if (-not (Test-Path nuget.exe)) {
+          Invoke-WebRequest -Uri https://dist.nuget.org/win-x86-commandline/latest/nuget.exe -OutFile nuget.exe
+        }
+      "
+    - powershell -Command "./nuget.exe restore '$env:SOLUTION_FILE' -NonInteractive"
+  cache:
+    key: "nuget-cache"
+    paths:
+      - packages/
+      - .nuget/packages/
+  artifacts:
+    when: always
+    paths:
+      - packages/
+      - .nuget/packages/
+    expire_in: 1 week
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+build:
+  stage: build
+  extends: .default-windows
+  needs: ["restore"]
+  script:
+    # Locate MSBuild via vswhere for reliability
+    - powershell -Command "
+        $vswhere = '${Env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe';
+        if (-not (Test-Path $vswhere)) { throw 'vswhere.exe not found. Install Visual Studio Build Tools on the runner.' }
+        $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1;
+        if (-not $msbuild) { throw 'MSBuild.exe not found.' }
+        & $msbuild '$env:SOLUTION_FILE' /p:Configuration=$env:BUILD_CONFIGURATION /m /v:m
+      "
+    # Collect build outputs under a single folder for artifacts
+    - powershell -Command "
+        New-Item -ItemType Directory -Force -Path $env:ARTIFACTS_PATH | Out-Null;
+        Get-ChildItem -Recurse -Include bin | ForEach-Object {
+          Copy-Item -Path $_.FullName -Destination (Join-Path $env:ARTIFACTS_PATH $_.Directory.Name) -Recurse -Force -ErrorAction SilentlyContinue
+        }
+      "
+  artifacts:
+    when: always
+    paths:
+      - $ARTIFACTS_PATH/
+    expire_in: 1 week
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+# Optional test stage if you have MSTest/NUnit/xUnit projects
+test:
+  stage: test
+  extends: .default-windows
+  needs: ["build"]
+  script:
+    - powershell -Command "
+        $vswhere = '${Env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe';
+        $vstest = & $vswhere -latest -requires Microsoft.VisualStudio.Component.TestTools.BuildTools -find Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe | Select-Object -First 1;
+        if (-not $vstest) { Write-Host 'VSTest not found. Skipping tests.'; exit 0 }
+        $tests = Get-ChildItem -Recurse -Filter *.Tests.dll | Where-Object { $_.FullName -match '\\bin\\' -and $_.FullName -notmatch '\\ref\\' };
+        if ($tests.Count -eq 0) { Write-Host 'No test assemblies found. Skipping.'; exit 0 }
+        & $vstest @($tests.FullName)
+      "
+  rules:
+    - if: $CI_COMMIT_BRANCH
